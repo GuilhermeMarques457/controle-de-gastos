@@ -15,8 +15,9 @@ export default async () => {
       .filter(([, value]) => Boolean(value)),
   );
   const required = ["apiKey", "authDomain", "projectId", "appId"];
-  if (required.some((key) => !firebaseConfig[key]))
-    return new Response(JSON.stringify({ error: "Firebase não configurado." }), {
+  const missing = required.filter((key) => !firebaseConfig[key]);
+  if (missing.length)
+    return new Response(JSON.stringify({ error: "Firebase não configurado.", missing }), {
       status: 503,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
     });

@@ -150,8 +150,22 @@
     $("#firebase-login-form").hidden = true;
     try {
       const response = await fetch("/.netlify/functions/firebase-config", { cache: "no-store" });
-      if (!response.ok) throw Error("Firebase não está configurado para este site.");
-      const { firebaseConfig } = await response.json();
+      const payload = await response.json().catch(() => ({}));
+      if (response.status === 503) {
+        const missing = (payload.missing || []).map((key) => ({
+          apiKey: "FIREBASE_API_KEY",
+          authDomain: "FIREBASE_AUTH_DOMAIN",
+          projectId: "FIREBASE_PROJECT_ID",
+          appId: "FIREBASE_APP_ID",
+        })[key]).filter(Boolean);
+        throw Error(missing.length
+          ? `Faltam variáveis do Firebase no Netlify (escopo Functions): ${missing.join(", ")}.`
+          : "A configuração do Firebase está incompleta nas variáveis do Netlify (escopo Functions).");
+      }
+      if (response.status === 404)
+        throw Error("A função de configuração Firebase não foi publicada no Netlify. Confira se netlify/functions/firebase-config.mjs entrou no deploy.");
+      if (!response.ok) throw Error("A função Firebase do Netlify não respondeu corretamente. Publique um novo deploy e tente novamente.");
+      const { firebaseConfig } = payload;
       if (!firebaseConfig) throw Error("Configuração Firebase indisponível.");
       firebaseContext = await createFirebaseContext(firebaseConfig);
       const user = await waitForFirebaseUser(firebaseContext);
