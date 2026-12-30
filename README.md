@@ -2,21 +2,19 @@
 
 Aplicação web simples para registrar despesas e entradas, acompanhar o orçamento por mês e importar as planilhas CSV.
 
-## Como abrir
+## Desenvolvimento local
 
-Abra `index.html` em um navegador moderno. A fonte e os gráficos são carregados de serviços externos, então a primeira abertura precisa de internet.
+Crie um arquivo `.env` com as variáveis de configuração do Firebase e execute `npm run dev`. Acesse `http://localhost:4173`; abrir o `index.html` diretamente não carrega a configuração Firebase.
 
 ## Armazenamento
 
-Os lançamentos são gravados no `localStorage` deste navegador. Para sincronizar também com JSONBin:
+Os dados são armazenados no Cloud Firestore e separados por conta autenticada. Ative **Authentication > E-mail/senha**, crie uma conta de acesso, crie o banco Cloud Firestore e publique as regras de [firestore.rules](firestore.rules). No Netlify, configure FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, FIREBASE_PROJECT_ID e FIREBASE_APP_ID no escopo **Functions**. FIREBASE_STORAGE_BUCKET e FIREBASE_MESSAGING_SENDER_ID são opcionais.
 
-1. Crie uma conta e um bin JSON no [JSONBin.io](https://jsonbin.io/).
-2. No app, abra **Configurações**.
-3. Informe o ID do bin e sua `X-Master-Key`.
+A configuração é entregue pela função netlify/functions/firebase-config.mjs. No primeiro acesso, se a conta ainda não tiver dados no Firestore, o app importa os dados locais deste navegador ou tenta recuperar o JSONBin legado configurado nele. Depois disso, o Firestore passa a ser a fonte de dados; os lançamentos continuam guardando uma cópia local neste navegador, e os demais dispositivos sincronizam com a mesma conta.
 
-Ao conectar um bin vazio, o app cria o registro com seus dados locais. Ao conectar um bin existente, os registros locais são enviados para ele. Se o app ainda não tiver dados locais, busca os dados do bin. Cada salvamento atualiza os dois armazenamentos; se a rede falhar, a cópia local permanece salva e o app informa a falha de sincronização. As credenciais ficam no armazenamento deste navegador. Não compartilhe a chave mestra.
+Para importar um JSONBin legado, mantenha o Bin ID e a chave já salvos no navegador em que o app antigo era usado. Entre na nova versão com a conta Firebase: se o Firestore estiver vazio, o registro do JSONBin será copiado automaticamente. Também é possível migrar a cópia local sem JSONBin.
 
-O app usa a API v3 do JSONBin com um bin dedicado, sem versionamento do histórico para manter o conteúdo atual sincronizado. Guarde uma cópia dos seus dados se precisar de histórico de versões.
+Para importar um backup JSON/TXT manualmente, entre no app, abra **Configurações → Importar arquivo JSON** e selecione o arquivo. O app valida os lançamentos antes de gravar, adiciona os que ainda não existem e ignora IDs já presentes no Firebase.
 
 ## Importar CSV
 

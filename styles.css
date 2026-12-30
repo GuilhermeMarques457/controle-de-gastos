@@ -20,6 +20,46 @@ body {
   margin: 0;
   background: #ffffff;
 }
+.auth-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f7f8f5;
+}
+.auth-card {
+  width: min(100%, 420px);
+  padding: 36px;
+  background: #fff;
+  border: 1px solid #edf0eb;
+  border-radius: 18px;
+  box-shadow: 0 18px 50px #20352c12;
+}
+.auth-card h1 {
+  margin: 8px 0 10px;
+  color: #202c29;
+  font: 700 27px var(--serif);
+}
+.auth-brand-mark {
+  width: 42px;
+  height: 42px;
+}
+.auth-description {
+  margin: 0 0 22px;
+  color: #738079;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.auth-submit {
+  width: 100%;
+  margin-top: 8px;
+}
+.auth-loading {
+  text-align: center;
+}
+[hidden] {
+  display: none !important;
+}
 .app-shell {
   min-height: 100vh;
 }
@@ -671,6 +711,28 @@ tbody tr:last-child td {
   height: 5px;
   width: 5px;
   border-radius: 50%;
+}
+.category-tag-button {
+  border: 0;
+  font-family: inherit;
+  font-size: 9px;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+}
+.category-tag-button:hover {
+  filter: brightness(0.96);
+}
+.category-tag-button:focus-visible,
+.category-inline-select:focus-visible {
+  outline: 2px solid #23806b;
+  outline-offset: 2px;
+}
+.category-inline-select {
+  max-width: 190px;
+  border: 1px solid currentColor;
+  font: inherit;
+  cursor: pointer;
 }
 .type-tag {
   font-size: 9px;

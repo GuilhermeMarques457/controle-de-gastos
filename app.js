@@ -1,7 +1,8 @@
 (() => {
   "use strict";
   const STORAGE_KEY = "meuDinheiro.v1";
-  const SETTINGS_KEY = "meuDinheiro.jsonbin";
+  const LEGACY_SETTINGS_KEY = "meuDinheiro.jsonbin";
+  const FIREBASE_SDK_VERSION = "13.4.0";
   const EXPENSE_CATEGORIES = [
     "Faculdade",
     "Serviços",
@@ -81,6 +82,10 @@
     "dezembro",
   ];
   const $ = (selector) => document.querySelector(selector);
+  let firebaseSdkPromise = null;
+  let firebaseContext = null;
+  let firebaseShadow = null;
+  let firebaseWatchUnsubscribers = [];
   const localMonth = () => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -92,7 +97,6 @@
     activeMonth: localMonth(),
     filters: { type: "all", month: "" },
     showAll: false,
-    settings: readSettings(),
     charts: {},
   };
   const money = (value, compact = false) =>
@@ -116,9 +120,9 @@
           "'": "&#39;",
         })[c],
     );
-  function readSettings() {
+  function readLegacySettings() {
     try {
-      return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+      return JSON.parse(localStorage.getItem(LEGACY_SETTINGS_KEY) || "{}");
     } catch {
       return {};
     }
@@ -141,16 +145,25 @@
         state.entries,
       );
       alignInitialMonth();
-    } else if (state.settings.binId && state.settings.key) {
-      try {
-        const remote = await binRequest("GET");
-        applyData(remote.record || remote);
-        alignInitialMonth();
-        persistLocal();
-        toast("Dados recuperados do JSONBin.");
-      } catch {
-        toast("Não foi possível buscar os dados do JSONBin.");
+    }
+    $("#auth-loading").hidden = false;
+    $("#firebase-login-form").hidden = true;
+    try {
+      const response = await fetch("/.netlify/functions/firebase-config", { cache: "no-store" });
+      if (!response.ok) throw Error("Firebase não está configurado para este site.");
+      const { firebaseConfig } = await response.json();
+      if (!firebaseConfig) throw Error("Configuração Firebase indisponível.");
+      firebaseContext = await createFirebaseContext(firebaseConfig);
+      const user = await waitForFirebaseUser(firebaseContext);
+      if (user) {
+        await withTimeout(activateFirebaseUser(user), 20000);
+        showAuthenticatedApp();
+      } else {
+        showLogin("Entre com sua conta para acessar seus dados sincronizados.");
       }
+    } catch (error) {
+      if (firebaseContext) firebaseContext.user = null;
+      showLogin(error.code ? authErrorMessage(error) : error.message || "Não foi possível conectar ao Firebase.");
     }
     if (generateRecurringEntries()) {
       alignInitialMonth();
@@ -158,7 +171,6 @@
     }
     render();
     bind();
-    updateSyncLabel();
   }
   function mergeCategories(items) {
     return [...new Set([...DEFAULT_CATEGORIES, ...items].filter(Boolean))];
@@ -275,13 +287,10 @@
   }
   async function saveRecurringEntries() {
     persistLocal();
-    if (state.settings.binId && state.settings.key) {
+    if (firebaseContext?.user) {
       try {
-        await binRequest("PUT", {
-          ...dataRecord(),
-        });
+        await syncFirebaseRecord(dataRecord());
       } catch {
-        updateSyncLabel("Salvo neste dispositivo");
       }
     }
   }
@@ -324,26 +333,22 @@
   async function saveData(message = "Movimentação salva.") {
     persistLocal();
     render();
-    if (state.settings.binId && state.settings.key) {
+    if (firebaseContext?.user) {
       updateSyncLabel("Sincronizando…");
       try {
-        await binRequest("PUT", {
-          ...dataRecord(),
-        });
-        updateSyncLabel("Sincronizado com JSONBin");
+        await syncFirebaseRecord(dataRecord());
+        updateSyncLabel("Sincronizado com Firebase");
         toast(message);
       } catch (error) {
         updateSyncLabel("Salvo neste dispositivo");
-        toast(`${message} JSONBin indisponível; os dados locais estão salvos.`);
+        toast(`${message} Firebase indisponível; a cópia local está salva.`);
       }
     } else {
-      updateSyncLabel();
       toast(message);
     }
   }
-  async function binRequest(method, body) {
-    const { binId, key } = state.settings;
-    if (!binId || !key) throw Error("Configure o JSONBin nas configurações.");
+  async function binRequest(method, body, { binId, key } = readLegacySettings()) {
+    if (!binId || !key) throw Error("JSONBin legado não configurado.");
     const url = `https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}${method === "GET" ? "/latest" : ""}`;
     const response = await fetch(url, {
       method,
@@ -359,11 +364,9 @@
     return response.json();
   }
   function updateSyncLabel(text) {
-    $("#sync-label").textContent =
-      text ||
-      (state.settings.binId
-        ? "Sincronizado com JSONBin"
-        : "Salvos neste dispositivo");
+    $("#sync-label").textContent = text || (firebaseContext?.user
+      ? "Sincronizado com Firebase"
+      : "Salvos neste dispositivo");
   }
   function monthLabel(ym) {
     if (!ym) return "";
@@ -564,7 +567,7 @@
     $("#transaction-list").innerHTML = visible
       .map((e) => {
         const color = colorFor(e.category);
-        return `<tr class="transaction-row"><td><div class="description-cell"><span class="row-icon" style="background:${color}20;color:${color}">${e.type === "income" ? "↙" : "↗"}</span>${escapeHtml(e.description)}</div></td><td><span class="category-tag" style="background:${color}17;color:${color}"><i style="background:${color}"></i>${escapeHtml(e.category)}</span></td><td>${new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(`${e.date}T12:00:00`)).replace(".", "")}</td><td><span class="type-tag ${e.type}">${e.type === "income" ? "Entrada" : "Despesa"}</span></td><td class="amount-cell ${e.type === "expense" ? "negative" : ""}">${e.type === "expense" ? "−" : "+"} ${money(e.amount)}</td><td><div class="row-actions"><button data-edit="${escapeHtml(e.id)}" aria-label="Editar">✎</button><button data-delete="${escapeHtml(e.id)}" aria-label="Excluir">×</button></div></td></tr>`;
+        return `<tr class="transaction-row"><td><div class="description-cell"><span class="row-icon" style="background:${color}20;color:${color}">${e.type === "income" ? "↙" : "↗"}</span>${escapeHtml(e.description)}</div></td><td><button type="button" class="category-tag category-tag-button" style="background:${color}17;color:${color}" data-category-entry="${escapeHtml(e.id)}" title="Clique para alterar a categoria" aria-label="Categoria: ${escapeHtml(e.category)}. Clique para alterar."><i style="background:${color}"></i>${escapeHtml(e.category)}</button></td><td>${new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(`${e.date}T12:00:00`)).replace(".", "")}</td><td><span class="type-tag ${e.type}">${e.type === "income" ? "Entrada" : "Despesa"}</span></td><td class="amount-cell ${e.type === "expense" ? "negative" : ""}">${e.type === "expense" ? "−" : "+"} ${money(e.amount)}</td><td><div class="row-actions"><button data-edit="${escapeHtml(e.id)}" aria-label="Editar">✎</button><button data-delete="${escapeHtml(e.id)}" aria-label="Excluir">×</button></div></td></tr>`;
       })
       .join("");
     const empty = filtered.length === 0;
@@ -585,26 +588,68 @@
         document.querySelector('input[name="type"]:checked')?.value ||
         "expense",
       current = selected || select.value;
-    const defaults = type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
-    const used = state.entries
-      .filter((e) => e.type === type)
-      .map((e) => e.category)
-      .filter((category) => !isRetiredCategory(category));
-    // Ao editar um lançamento antigo, mantenha a categoria atual disponível
-    // até que a pessoa escolha outra. Ela não será sugerida em lançamentos novos.
-    const preservedSelection =
-      selected && isRetiredCategory(selected) && $("#entry-id").value
-        ? [selected]
-        : [];
-    const available = [
-      ...new Set([...defaults, ...used, ...preservedSelection]),
-    ];
+    const available = categoryOptionsFor(
+      type,
+      current,
+      Boolean($("#entry-id").value),
+    );
     select.innerHTML = available
       .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
       .join("");
     if ([...select.options].some((o) => o.value === current))
       select.value = current;
     else if (available.length) select.value = available[0];
+  }
+  function categoryOptionsFor(type, current, preserveCurrent = false) {
+    const defaults = type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    const used = state.entries
+      .filter((entry) => entry.type === type)
+      .map((entry) => entry.category)
+      .filter((category) => !isRetiredCategory(category));
+    const preserved =
+      current && (preserveCurrent || !isRetiredCategory(current))
+        ? [current]
+        : [];
+    return [...new Set([...defaults, ...used, ...preserved])];
+  }
+  function openCategorySelector(button) {
+    const entry = state.entries.find(
+      (item) => item.id === button.dataset.categoryEntry,
+    );
+    if (!entry) return;
+    const select = document.createElement("select");
+    select.className = "category-tag category-inline-select";
+    const color = colorFor(entry.category);
+    select.style.background = `${color}17`;
+    select.style.color = color;
+    select.setAttribute("aria-label", `Alterar categoria de ${entry.description}`);
+    select.innerHTML = categoryOptionsFor(
+      entry.type,
+      entry.category,
+      true,
+    )
+      .map(
+        (category) =>
+          `<option value="${escapeHtml(category)}"${category === entry.category ? " selected" : ""}>${escapeHtml(category)}</option>`,
+      )
+      .join("");
+    button.replaceWith(select);
+    select.focus();
+    try {
+      select.showPicker?.();
+    } catch {}
+    select.addEventListener("change", async () => {
+      const category = select.value;
+      state.entries = state.entries.map((item) =>
+        item.id === entry.id ? { ...item, category } : item,
+      );
+      state.categories = mergeCategories([...state.categories, category]);
+      await saveData("Categoria atualizada.");
+    });
+    select.addEventListener("blur", () => renderTransactions(), { once: true });
+    select.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") renderTransactions();
+    });
   }
   function openModal(id) {
     $(`#${id}`).classList.add("open");
@@ -737,8 +782,13 @@
       await saveData(id ? "Movimentação atualizada." : "Movimentação salva.");
     });
     $("#transaction-list").addEventListener("click", async (event) => {
+      const category = event.target.closest("[data-category-entry]");
       const edit = event.target.closest("[data-edit]"),
         del = event.target.closest("[data-delete]");
+      if (category) {
+        openCategorySelector(category);
+        return;
+      }
       if (edit) editEntry(edit.dataset.edit);
       if (del) {
         const entry = state.entries.find((e) => e.id === del.dataset.delete);
@@ -775,23 +825,20 @@
       renderTransactions();
     });
     $("#open-settings").addEventListener("click", () => {
-      if (state.settings.binId) $("#bin-id").value = state.settings.binId;
-      if (state.settings.key) $("#bin-key").value = state.settings.key;
       $("#settings-status").textContent = "";
+      $("#firebase-account").textContent = firebaseContext?.user?.email || "";
       openModal("settings-modal");
     });
     $("#open-settings-mobile").addEventListener("click", () =>
       $("#open-settings").click(),
     );
-    $("#save-settings").addEventListener("click", connectBin);
-    $("#refresh-data").addEventListener("click", refreshFromBin);
-    $("#disconnect-bin").addEventListener("click", () => {
-      state.settings = {};
-      localStorage.removeItem(SETTINGS_KEY);
-      closeModal("settings-modal");
-      updateSyncLabel();
-      toast("Sincronização JSONBin desativada.");
+    $("#import-json-button").addEventListener("click", () => {
+      $("#json-import-file").click();
     });
+    $("#json-import-file").addEventListener("change", importJsonBackup);
+    $("#refresh-data").addEventListener("click", refreshFromFirebase);
+    $("#disconnect-firebase").addEventListener("click", disconnectFirebase);
+    $("#firebase-login-form").addEventListener("submit", loginFirebase);
     document
       .querySelectorAll("[data-close]")
       .forEach((button) =>
@@ -810,6 +857,240 @@
           .querySelectorAll(".modal-backdrop.open")
           .forEach((el) => closeModal(el.id));
     });
+  }
+  function showAuthenticatedApp() {
+    $("#auth-screen").hidden = true;
+    $(".app-shell").hidden = false;
+    $("#sync-label").textContent = "Sincronizado com Firebase";
+    render();
+  }
+  function showLogin(message) {
+    $(".app-shell").hidden = true;
+    $("#auth-loading").hidden = true;
+    $("#firebase-login-form").hidden = false;
+    $("#auth-screen").hidden = false;
+    $("#login-status").textContent = message;
+    $("#login-status").className = "settings-status";
+  }
+  function stableStringify(value) {
+    if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+    if (value && typeof value === "object")
+      return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
+    return JSON.stringify(value);
+  }
+  function cloneData(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+  function withTimeout(promise, milliseconds) {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(Error("O Firestore não respondeu após 20 segundos. Confira se o banco foi criado e se a rede permite acesso ao Firebase.")),
+          milliseconds,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+  async function loadFirebaseSdk() {
+    if (!firebaseSdkPromise) {
+      const base = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`;
+      firebaseSdkPromise = Promise.all([
+        import(`${base}/firebase-app.js`),
+        import(`${base}/firebase-auth.js`),
+        import(`${base}/firebase-firestore.js`),
+      ]).then(([app, auth, firestore]) => ({ ...app, ...auth, ...firestore })).catch((error) => {
+        firebaseSdkPromise = null;
+        throw error;
+      });
+    }
+    return firebaseSdkPromise;
+  }
+  async function createFirebaseContext(config) {
+    const sdk = await loadFirebaseSdk();
+    const app = sdk.initializeApp(config, "controle-gastos-main");
+    const auth = sdk.getAuth(app);
+    const db = sdk.initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: false,
+      experimentalForceLongPolling: true,
+    });
+    firebaseContext = { ...sdk, app, auth, db, user: null };
+    return firebaseContext;
+  }
+  function waitForFirebaseUser(context) {
+    return new Promise((resolve, reject) => {
+      let unsubscribe = () => {};
+      unsubscribe = context.onAuthStateChanged(context.auth, (user) => {
+        unsubscribe();
+        resolve(user);
+      }, (error) => {
+        unsubscribe();
+        reject(error);
+      });
+    });
+  }
+  function firebaseCollection(context, name = "entries") {
+    return context.collection(context.db, "users", context.user.uid, name);
+  }
+  function firebaseMetaDocument(context) {
+    return context.doc(context.db, "users", context.user.uid, "appData", "main");
+  }
+  async function readFirebaseRecord(context = firebaseContext) {
+    const [entries, metadata] = await Promise.all([
+      context.getDocs(firebaseCollection(context)),
+      context.getDoc(firebaseMetaDocument(context)),
+    ]);
+    const meta = metadata.exists() ? metadata.data() : {};
+    const data = {
+      entries: entries.docs.map((item) => item.data()),
+      categories: mergeCategories(meta.categories || []),
+      importedThrough: meta.importedThrough || {},
+      updatedAt: meta.updatedAt || "",
+    };
+    firebaseShadow = entries.size || metadata.exists() ? cloneData(data) : null;
+    return { data, exists: entries.size > 0, metadataExists: metadata.exists() };
+  }
+  function stopFirebaseWatch() {
+    firebaseWatchUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    firebaseWatchUnsubscribers = [];
+  }
+  function watchFirebaseRecord(context) {
+    stopFirebaseWatch();
+    let entries = null, metadata = null;
+    const publish = () => {
+      if (!entries || metadata === null || firebaseContext !== context || !context.user) return;
+      const data = {
+        entries,
+        categories: mergeCategories(metadata.categories || []),
+        importedThrough: metadata.importedThrough || {},
+        updatedAt: metadata.updatedAt || "",
+      };
+      firebaseShadow = cloneData(data);
+      firebaseShadow.metadata = metadata;
+      applyData(data);
+      alignInitialMonth();
+      render();
+    };
+    firebaseWatchUnsubscribers = [
+      context.onSnapshot(firebaseCollection(context), (snapshot) => {
+        entries = snapshot.docs.map((item) => item.data());
+        publish();
+      }),
+      context.onSnapshot(firebaseMetaDocument(context), (snapshot) => {
+        metadata = snapshot.exists() ? snapshot.data() : {};
+        publish();
+      }),
+    ];
+  }
+  async function syncFirebaseRecord(record = dataRecord()) {
+    if (!firebaseContext?.user) throw Error("Entre na conta Firebase para sincronizar.");
+    const context = firebaseContext;
+    const shadow = firebaseShadow || { entries: [] };
+    const oldItems = new Map((shadow.entries || []).map((item) => [String(item.id), item]));
+    const newItems = new Map(record.entries.map((item) => [String(item.id), item]));
+    const operations = [];
+    for (const [id, item] of newItems) {
+      if (!id || id === "undefined") throw Error("Um lançamento não tem ID.");
+      if (stableStringify(oldItems.get(id)) === stableStringify(item)) continue;
+      operations.push({ type: "set", ref: context.doc(context.db, "users", context.user.uid, "entries", id), data: item });
+    }
+    for (const id of oldItems.keys()) {
+      if (!newItems.has(id))
+        operations.push({ type: "delete", ref: context.doc(context.db, "users", context.user.uid, "entries", id) });
+    }
+    const metadata = {
+      categories: record.categories,
+      importedThrough: record.importedThrough,
+      updatedAt: record.updatedAt,
+    };
+    if (stableStringify(shadow.metadata || {}) !== stableStringify(metadata))
+      operations.push({ type: "set", ref: firebaseMetaDocument(context), data: metadata });
+    for (let start = 0; start < operations.length; start += 400) {
+      const batch = context.writeBatch(context.db);
+      operations.slice(start, start + 400).forEach((operation) => {
+        if (operation.type === "delete") batch.delete(operation.ref);
+        else batch.set(operation.ref, operation.data);
+      });
+      await batch.commit();
+    }
+    firebaseShadow = cloneData(record);
+    firebaseShadow.metadata = metadata;
+  }
+  async function legacyJsonBinRecord() {
+    const legacy = readLegacySettings();
+    if (!legacy.binId || !legacy.key) return null;
+    const response = await binRequest("GET", undefined, legacy);
+    const data = response.record || response;
+    return Array.isArray(data.entries) ? data : null;
+  }
+  async function activateFirebaseUser(user) {
+    const context = firebaseContext;
+    context.user = user;
+    const remote = await readFirebaseRecord(context);
+    if (context.user?.uid !== user.uid) return;
+    if (remote.exists || remote.metadataExists) {
+      applyData(remote.data);
+    } else {
+      let seed = null;
+      try { seed = await legacyJsonBinRecord(); } catch {}
+      if (context.user?.uid !== user.uid) return;
+      seed ||= readLocal();
+      if (seed) {
+        applyData(seed);
+        await syncFirebaseRecord(dataRecord());
+      } else {
+        applyData(remote.data);
+        await syncFirebaseRecord(dataRecord());
+      }
+    }
+    alignInitialMonth();
+    watchFirebaseRecord(context);
+  }
+  function authErrorMessage(error) {
+    if (["auth/invalid-credential", "auth/invalid-login-credentials", "auth/user-not-found", "auth/wrong-password"].includes(error.code))
+      return "E-mail ou senha incorretos.";
+    if (error.code === "auth/too-many-requests") return "Muitas tentativas. Aguarde um pouco e tente novamente.";
+    if (error.code === "permission-denied")
+      return "A conta entrou, mas o Firestore recusou o acesso. Publique as regras de firestore.rules no mesmo projeto Firebase.";
+    if (error.code === "failed-precondition" || error.code === "not-found")
+      return "Não encontrei o banco Cloud Firestore neste projeto. Crie o banco no Firebase Console e tente novamente.";
+    if (error.code === "unavailable" || error.code === "deadline-exceeded")
+      return "O Firestore está indisponível pela rede atual. Verifique a conexão e tente novamente.";
+    if (error.message?.includes("Firestore não respondeu"))
+      return error.message;
+    return "Não foi possível entrar. Confira seus dados e tente novamente.";
+  }
+  async function loginFirebase(event) {
+    event.preventDefault();
+    const status = $("#login-status"), button = $("#login-submit");
+    status.textContent = "Entrando…";
+    button.disabled = true;
+    try {
+      if (!firebaseContext) throw Error("Firebase não está configurado.");
+      const credential = await firebaseContext.signInWithEmailAndPassword(
+        firebaseContext.auth,
+        $("#login-email").value.trim(),
+        $("#login-password").value,
+      );
+      await withTimeout(activateFirebaseUser(credential.user), 20000);
+      showAuthenticatedApp();
+      $("#login-password").value = "";
+    } catch (error) {
+      if (firebaseContext) firebaseContext.user = null;
+      status.textContent = authErrorMessage(error);
+      status.className = "settings-status error";
+    } finally {
+      button.disabled = false;
+    }
+  }
+  async function disconnectFirebase() {
+    stopFirebaseWatch();
+    if (firebaseContext) await firebaseContext.signOut(firebaseContext.auth);
+    if (firebaseContext) firebaseContext.user = null;
+    firebaseShadow = null;
+    closeModal("settings-modal");
+    showLogin("Você saiu da sua conta.");
   }
   function bindSectionNavigation() {
     const overview = $('.side-nav a[href="#inicio"]'),
@@ -847,96 +1128,137 @@
     state.activeMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     render();
   }
-  async function connectBin() {
-    const binId = $("#bin-id").value.trim(),
-      key = $("#bin-key").value.trim(),
-      status = $("#settings-status");
-    if (!binId || !key) {
-      status.textContent = "Informe o ID do bin e a chave de acesso.";
-      status.className = "settings-status error";
-      return;
-    }
-    status.textContent = "Conectando…";
-    status.className = "settings-status";
-    const previous = state.settings;
-    state.settings = { binId, key };
-    try {
-      let remote;
-      try {
-        remote = await binRequest("GET");
-      } catch (error) {
-        if (/404/.test(error.message)) {
-          await binRequest("PUT", dataRecord());
-          remote = null;
-        } else throw error;
-      }
-      if (remote) {
-        const remoteData = remote.record || remote;
-        if (!readLocal() && Array.isArray(remoteData.entries))
-          applyData(remoteData);
-        else
-          await binRequest("PUT", dataRecord());
-      }
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
-      persistLocal();
-      updateSyncLabel("Sincronizado com JSONBin");
-      render();
-      status.textContent =
-        "Conexão ativa. Seus dados serão salvos nos dois lugares.";
-      status.className = "settings-status success";
-      setTimeout(() => closeModal("settings-modal"), 900);
-    } catch (error) {
-      state.settings = previous;
-      status.textContent =
-        "Não foi possível conectar. Confira o Bin ID e a X-Master-Key.";
-      status.className = "settings-status error";
-    }
-  }
-  async function refreshFromBin() {
+  async function refreshFromFirebase() {
     const button = $("#refresh-data"),
       status = $("#settings-status");
-    if (!state.settings.binId || !state.settings.key) {
-      status.textContent = "Conecte o JSONBin antes de atualizar os dados.";
+    if (!firebaseContext?.user) {
+      status.textContent = "Entre na conta Firebase antes de atualizar.";
       status.className = "settings-status error";
       return;
     }
     button.disabled = true;
     button.textContent = "Atualizando…";
-    status.textContent = "Buscando a versão mais recente do JSONBin…";
+    status.textContent = "Buscando a versão mais recente do Firebase…";
     status.className = "settings-status";
-    // Remove só os dados locais. As credenciais do JSONBin ficam intactas.
-    localStorage.removeItem(STORAGE_KEY);
-    state.entries = [];
-    state.categories = [...DEFAULT_CATEGORIES];
-    state.importedThrough = {};
     try {
-      const response = await binRequest("GET"),
-        data = response.record || response;
-      if (!Array.isArray(data.entries))
-        throw Error("O JSONBin não contém uma lista de lançamentos válida.");
-      state.entries = data.entries;
-      state.categories = mergeCategories(data.categories || []);
-      state.importedThrough = mergeStatementCheckpoints(
-        data.importedThrough,
-        state.entries,
-      );
+      stopFirebaseWatch();
+      const remote = await readFirebaseRecord();
+      applyData(remote.data);
+      firebaseShadow = cloneData(remote.data);
       alignInitialMonth();
       if (generateRecurringEntries()) await saveRecurringEntries();
-      else persistLocal();
+      watchFirebaseRecord(firebaseContext);
+      persistLocal();
       render();
-      updateSyncLabel("Sincronizado com JSONBin");
-      status.textContent = "Dados atualizados do JSONBin neste dispositivo.";
+      updateSyncLabel("Sincronizado com Firebase");
+      status.textContent = "Dados atualizados do Firebase neste dispositivo.";
       status.className = "settings-status success";
-      toast("Dados atualizados do JSONBin.");
-    } catch {
+      toast("Dados atualizados do Firebase.");
+    } catch (error) {
       render();
       updateSyncLabel("Falha ao atualizar");
-      status.textContent =
-        "Não foi possível atualizar. Os dados locais foram limpos; confira sua conexão e tente novamente.";
+      status.textContent = error.message || "Não foi possível atualizar os dados.";
       status.className = "settings-status error";
+      watchFirebaseRecord(firebaseContext);
     } finally {
       button.disabled = false;
       button.textContent = "↻ Atualizar dados";
+    }
+  }
+  async function importJsonBackup(event) {
+    const file = event.target.files?.[0];
+    const button = $("#import-json-button");
+    const status = $("#settings-status");
+    if (!file) return;
+    event.target.value = "";
+    if (!firebaseContext?.user) {
+      status.textContent = "Entre na conta Firebase antes de importar.";
+      status.className = "settings-status error";
+      return;
+    }
+    button.disabled = true;
+    status.className = "settings-status";
+    status.textContent = "Lendo o arquivo…";
+    try {
+      const backup = JSON.parse(await file.text());
+      if (!backup || !Array.isArray(backup.entries))
+        throw Error("O arquivo precisa conter uma lista de lançamentos chamada entries.");
+      const seenIds = new Set();
+      for (let index = 0; index < backup.entries.length; index++) {
+        const entry = backup.entries[index];
+        const valid =
+          entry &&
+          typeof entry === "object" &&
+          typeof entry.id === "string" &&
+          entry.id.length > 0 &&
+          !entry.id.includes("/") &&
+          ["income", "expense"].includes(entry.type) &&
+          typeof entry.description === "string" &&
+          entry.description.trim() &&
+          Number.isFinite(Number(entry.amount)) &&
+          Number(entry.amount) >= 0 &&
+          /^\d{4}-\d{2}-\d{2}$/.test(entry.date || "") &&
+          typeof entry.category === "string" &&
+          entry.category.trim();
+        if (!valid)
+          throw Error(`O lançamento ${index + 1} não tem os campos obrigatórios válidos.`);
+        if (seenIds.has(entry.id))
+          throw Error(`O arquivo contém IDs repetidos (exemplo: ${entry.id}).`);
+        seenIds.add(entry.id);
+      }
+      if (
+        backup.categories !== undefined &&
+        (!Array.isArray(backup.categories) ||
+          backup.categories.some((category) => typeof category !== "string"))
+      )
+        throw Error("A lista categories do arquivo está inválida.");
+
+      const remote = await withTimeout(readFirebaseRecord(), 20000);
+      applyData(remote.data);
+      const existingIds = new Set(state.entries.map((entry) => String(entry.id)));
+      const importedEntries = backup.entries.filter(
+        (entry) => !existingIds.has(String(entry.id)),
+      );
+      const skipped = backup.entries.length - importedEntries.length;
+      const mergedCategories = mergeCategories([
+        ...state.categories,
+        ...(backup.categories || []),
+        ...importedEntries.map((entry) => entry.category),
+      ]);
+      const categoriesChanged =
+        stableStringify(mergedCategories) !== stableStringify(state.categories);
+      if (!importedEntries.length && !categoriesChanged) {
+        status.textContent = `Todos os ${backup.entries.length} lançamentos já estavam no Firebase.`;
+        status.className = "settings-status success";
+        return;
+      }
+      const confirmed = confirm(
+        `O arquivo contém ${backup.entries.length} lançamentos. ${importedEntries.length} serão adicionados e ${skipped} IDs já existentes serão ignorados. Deseja continuar?`,
+      );
+      if (!confirmed) {
+        status.textContent = "Importação cancelada.";
+        return;
+      }
+      state.entries.push(...importedEntries);
+      state.categories = mergedCategories;
+      state.importedThrough = mergeStatementCheckpoints(
+        { ...state.importedThrough, ...(backup.importedThrough || {}) },
+        state.entries,
+      );
+      status.textContent = `Gravando ${importedEntries.length} lançamentos no Firebase…`;
+      await withTimeout(syncFirebaseRecord(dataRecord()), 60000);
+      persistLocal();
+      alignInitialMonth();
+      render();
+      updateSyncLabel("Sincronizado com Firebase");
+      status.textContent = `${importedEntries.length} lançamentos importados; ${skipped} já existiam e foram ignorados.`;
+      status.className = "settings-status success";
+      toast("Arquivo importado no Firebase.");
+    } catch (error) {
+      status.textContent = error.message || "Não foi possível importar o arquivo.";
+      status.className = "settings-status error";
+    } finally {
+      button.disabled = false;
     }
   }
   function parseCSV(text) {

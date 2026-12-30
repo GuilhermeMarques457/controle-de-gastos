@@ -23,7 +23,24 @@
     <script src="app.js" defer></script>
   </head>
   <body>
-    <div class="app-shell">
+    <section class="auth-screen" id="auth-screen" aria-label="Acesso ao controle financeiro">
+      <form class="auth-card" id="firebase-login-form" hidden>
+        <span class="brand-mark auth-brand-mark" aria-hidden="true">m</span>
+        <p class="eyebrow">MEU DINHEIRO</p>
+        <h1>Acesse seus dados</h1>
+        <p class="auth-description">Entre com sua conta para abrir seus lançamentos sincronizados.</p>
+        <label class="field-label">E-mail<input id="login-email" type="email" autocomplete="username" required /></label>
+        <label class="field-label">Senha<input id="login-password" type="password" autocomplete="current-password" required /></label>
+        <div class="settings-status" id="login-status" role="status"></div>
+        <button class="primary-button auth-submit" id="login-submit" type="submit">Entrar</button>
+      </form>
+      <div class="auth-card auth-loading" id="auth-loading" role="status">
+        <span class="brand-mark auth-brand-mark" aria-hidden="true">m</span>
+        <p class="eyebrow">MEU DINHEIRO</p>
+        <h1>Verificando sua sessão…</h1>
+      </div>
+    </section>
+    <div class="app-shell" hidden>
       <aside class="sidebar">
         <a class="brand" href="#inicio"
           ><span class="brand-mark">m</span
@@ -43,7 +60,7 @@
             <span class="sync-dot"></span>
             <div>
               <strong>Seus dados seguros</strong
-              ><small id="sync-label">Salvos neste dispositivo</small>
+              ><small id="sync-label">Sincronizado com Firebase</small>
             </div>
           </div>
           <button class="nav-link settings-link" id="open-settings">
@@ -283,6 +300,7 @@
       accept=".csv,.pdf,text/csv,application/pdf"
       hidden
     />
+    <input id="json-import-file" type="file" accept=".json,.txt,application/json,text/plain" hidden />
     <div class="modal-backdrop" id="entry-modal" aria-hidden="true">
       <section
         class="modal"
@@ -400,23 +418,10 @@
             ×
           </button>
         </div>
-        <p class="settings-copy">
-          Seus dados ficam salvos neste dispositivo. Para sincronizar com o
-          JSONBin, informe o ID do bin e sua chave de acesso. As credenciais
-          ficam apenas neste navegador.
-        </p>
-        <p class="settings-copy">
-          Atualizar substitui os dados deste dispositivo pela versão mais
-          recente do JSONBin. Sua chave e o ID do bin serão mantidos.
-        </p>
-        <label class="field-label"
-          >Bin ID<input id="bin-id" placeholder="ID do seu JSONBin" /></label
-        ><label class="field-label"
-          >X-Master-Key<input
-            id="bin-key"
-            type="password"
-            placeholder="$2a$10$…"
-        /></label>
+        <p class="settings-copy">Seus dados são sincronizados com o Firestore na conta conectada abaixo.</p>
+        <p class="settings-copy">Conta: <strong id="firebase-account"></strong></p>
+        <p class="settings-copy">Importe um backup JSON ou TXT. Os lançamentos já existentes com o mesmo ID serão ignorados.</p>
+        <button class="secondary-button refresh-data-button" id="import-json-button" type="button">↑ Importar arquivo JSON</button>
         <div class="settings-status" id="settings-status"></div>
         <button
           class="secondary-button refresh-data-button"
@@ -426,11 +431,7 @@
           ↻ Atualizar dados
         </button>
         <div class="modal-actions">
-          <button class="secondary-button" id="disconnect-bin" type="button">
-            Usar só neste dispositivo</button
-          ><button class="primary-button" id="save-settings" type="button">
-            Conectar JSONBin
-          </button>
+          <button class="secondary-button" id="disconnect-firebase" type="button">Sair da conta</button>
         </div>
       </section>
     </div>
